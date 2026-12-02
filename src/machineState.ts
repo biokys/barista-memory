@@ -402,3 +402,65 @@ export function coldBaseline(db: DatabaseSync, now = Math.floor(Date.now() / 100
 export function allStateSamples(db: DatabaseSync): StateRow[] {
   return db.prepare("SELECT * FROM machine_state ORDER BY sampled_at ASC").all() as unknown as StateRow[];
 }
+
+/** The brew setpoint when the record holds none: what currentConditions() assumes too. */
+const DEFAULT_SETPOINT_C = 94;
+
+export interface MachineWarmth {
+  /** Thermal mass, 0–100 of the way from cold to the setpoint (as in currentConditions). */
+  settledness: number | null;
+  /** The cold level and the setpoint, so the kiosk can scale the live boiler reading the same way. */
+  cold_baseline_c: number;
+  setpoint_c: number;
+}
+
+/**
+ * How warm the machine is, from the record alone — for the kiosk, which
+ * never asks the machine. In standby the target reads 0, so the setpoint is
+ * the last one the machine heated to.
+ */
+export function machineWarmth(db: DatabaseSync, now = Math.floor(Date.now() / 1000)): MachineWarmth {
+  const baseline = coldBaseline(db, now);
+  const row = db
+    .prepare("SELECT target_temp FROM machine_state WHERE target_temp > 0 ORDER BY sampled_at DESC LIMIT 1")
+    .get() as { target_temp: number } | undefined;
+  const setpoint = row?.target_temp ?? DEFAULT_SETPOINT_C;
+  const mass = massTemperatureAt(allStateSamples(db), now, baseline);
+  return { settledness: mass == null ? null : settledness(mass, setpoint, baseline), cold_baseline_c: baseline, setpoint_c: setpoint };
+}
+
+/** Rows read back to find where an idle stretch began; 500 heartbeats are over three days. */
+const IDLE_LOOKBACK_ROWS = 500;
+
+export interface MachineActivity {
+  /** "off" did not answer, "standby" answered in standby, "on" any other mode; null when the record is stale. */
+  state: "off" | "standby" | "on" | null;
+  /** When the current stretch of off and standby began; null while the machine is on or the record is stale. */
+  idle_since: number | null;
+}
+
+/**
+ * What the machine is doing by the last sample, without asking it: the kiosk
+ * dims its screen by this every half minute, and the machine's Wi-Fi is the
+ * weakest link. Off and standby are one stretch — a machine put into standby
+ * and then switched off has been idle since the standby.
+ *
+ * A record older than three heartbeats means the daemon stopped sampling, not
+ * that nothing changed, so it says nothing (and the kiosk stays lit).
+ */
+export function machineActivity(db: DatabaseSync, now = Math.floor(Date.now() / 1000)): MachineActivity {
+  const rows = db
+    .prepare("SELECT sampled_at, reachable, mode FROM machine_state ORDER BY sampled_at DESC LIMIT ?")
+    .all(IDLE_LOOKBACK_ROWS) as unknown as Array<Pick<StateRow, "sampled_at" | "reachable" | "mode">>;
+  const latest = rows[0];
+  if (!latest || now - latest.sampled_at > HEARTBEAT_S * 3) return { state: null, idle_since: null };
+  const stateOf = (r: (typeof rows)[number]) => (!r.reachable ? "off" : r.mode === 0 ? "standby" : "on");
+  const state = stateOf(latest);
+  if (state === "on") return { state, idle_since: null };
+  let since = latest.sampled_at;
+  for (const row of rows) {
+    if (stateOf(row) === "on") break;
+    since = row.sampled_at;
+  }
+  return { state, idle_since: since };
+}

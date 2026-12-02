@@ -49,6 +49,9 @@ export interface CoffeeSummary extends CoffeeRow {
   bags: number;
   /** The setup in force right now uses it. */
   in_use: boolean;
+  /** Where it was left: the grind and dose of its latest period, what a switch to it restores. */
+  last_grind: string | null;
+  last_dose_g: number | null;
 }
 
 const TEXT_FIELDS = ["name", "roaster", "origin", "process", "roast_level", "note"] as const;
@@ -150,7 +153,12 @@ const SUMMARY_SQL = `
          ROUND(AVG(s.rating), 2) AS avg_rating,
          ROUND(AVG(s.ratio), 2) AS avg_ratio,
          ROUND(AVG(s.duration_ms) / 1000.0, 1) AS avg_seconds,
-         (SELECT COUNT(DISTINCT roast_date) FROM setups su WHERE su.coffee_id = c.id AND su.roast_date IS NOT NULL) AS bags
+         (SELECT COUNT(DISTINCT roast_date) FROM setups su WHERE su.coffee_id = c.id AND su.roast_date IS NOT NULL) AS bags,
+         -- The same period lastSetupForCoffee() picks, so the list shows what "use" will restore.
+         (SELECT grind_setting FROM setups su WHERE su.coffee_id = c.id AND su.valid_from <= unixepoch()
+           ORDER BY su.valid_from DESC, su.id DESC LIMIT 1) AS last_grind,
+         (SELECT dose_g FROM setups su WHERE su.coffee_id = c.id AND su.valid_from <= unixepoch()
+           ORDER BY su.valid_from DESC, su.id DESC LIMIT 1) AS last_dose_g
   FROM coffees c
   LEFT JOIN shot_context s ON s.coffee_id = c.id`;
 

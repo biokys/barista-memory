@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createReadStream, existsSync } from "node:fs";
-import { extname, join, normalize, dirname } from "node:path";
+import { extname, join, dirname, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../config.js";
 import { openDatabase, currentSetup, type ShotContextRow } from "../db/db.js";
@@ -15,7 +15,8 @@ import { exportArchive, importArchive } from "../transfer.js";
 import { liveStatus, machineReachable } from "../liveStatus.js";
 import { liveTelemetry } from "../liveTelemetry.js";
 import { groupSettings } from "../device/machineSettings.js";
-import { currentConditions, powerSessions, allStateSamples, coldBaseline, type StateRow } from "../machineState.js";
+import { currentConditions, powerSessions, allStateSamples, coldBaseline, machineWarmth, type StateRow } from "../machineState.js";
+import { kioskActivity } from "../kioskActivity.js";
 import { massTemperatureSeries, settledness } from "../thermalModel.js";
 import { changeMode, SWITCHABLE_MODES } from "../machineControl.js";
 import { handleMcpRequest, mcpEnabled } from "../mcp/http.js";
@@ -26,7 +27,7 @@ import { setCaption, CAPTION_MAX_CHARS } from "../captions.js";
 import { grindScale, grinderPreferences } from "../grinder.js";
 import { recordSetup, updateSetup } from "../setups.js";
 import { listCoffees, coffeeSummary, createCoffee, updateCoffee } from "../coffees.js";
-import { agingPoints, bags, currentStock, stockWarnG } from "../coffeeStats.js";
+import { agingPoints, bags, calibrateStock, currentStock, stockWarnG } from "../coffeeStats.js";
 import { suggestFor, verdictFor } from "../dialin.js";
 import { getAnalysis, analysesFor } from "../anomaly.js";
 import { exportSetupCard, importSetupCard } from "../setupCard.js";
@@ -178,6 +179,37 @@ route("GET", "/api/live", async (req, res) => {
   // The response's close is the connection going away; the request's can
   // fire as soon as its (empty) body has been consumed.
   res.on("close", close);
+});
+
+// The kiosk's data: what is being ground and where maintenance stands. All of
+// it is in the archive, so unlike api/now this never asks the machine — the
+// kiosk polls it, and the machine's Wi-Fi is the weakest link in the house.
+route("GET", "/api/kiosk", async (_req, res) => {
+  json(res, 200, {
+    setup: currentSetup(db),
+    stock: currentStock(db),
+    maintenance: maintenanceStatus(db).filter((m) => m.enabled),
+    machine: kioskActivity(db),
+    warmth: machineWarmth(db),
+    server_time: Math.floor(Date.now() / 1000),
+  });
+});
+
+// The kiosk Pi turns its backlight off by this, every few seconds: the
+// machine's state alone, without the setup and maintenance api/kiosk adds.
+route("GET", "/api/kiosk/machine", async (_req, res) => {
+  json(res, 200, { machine: kioskActivity(db), server_time: Math.floor(Date.now() / 1000) });
+});
+
+// What is left of the current bag, weighed (the kiosk reads it off the
+// machine's Bluetooth scale): the stock counts down from it from now on.
+route("POST", "/api/stock/calibrate", async (req, res) => {
+  const body = await readJson(req);
+  try {
+    json(res, 200, { stock: calibrateStock(db, Number(body.measured_g)) });
+  } catch (error) {
+    json(res, 400, { error: "INVALID", message: error instanceof Error ? error.message : String(error) });
+  }
 });
 
 route("GET", "/api/now", async (_req, res) => {
@@ -745,7 +777,9 @@ route("POST", "/api/ingest", async (_req, res) => {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-  const path = normalize(url.pathname);
+  // posix: a URL path is never a Windows path, and node:path's normalize on
+  // Windows turns "/api/x" into "\api\x", which matched no route at all.
+  const path = posix.normalize(url.pathname);
 
   try {
     if (path === "/mcp") {

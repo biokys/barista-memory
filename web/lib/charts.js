@@ -226,11 +226,11 @@ const LIVE_WEIGHT_HEADROOM = 1.25;
  * scales as shotChart, redrawn as samples arrive. Returns `update(samples)`
  * and `destroy()`.
  */
-export function liveChart(container) {
+export function liveChart(container, { height = 260 } = {}) {
   const c = colors();
   let weightMax = LIVE_MIN_WEIGHT_G;
   const plot = new uPlot({
-    width: container.clientWidth, height: 260,
+    width: container.clientWidth, height,
     cursor: { show: false },
     legend: { show: false },
     scales: {
