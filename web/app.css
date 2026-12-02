@@ -156,6 +156,8 @@ textarea { width: 100%; resize: vertical; }
             border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); transition: border-color .15s, transform .15s; }
 .shot-row:hover { border-color: var(--line-2); transform: translateY(-1px); }
 .shot-row .spark { width: 76px; height: 26px; display: block; }
+/* A row without a sparkline (coffees): its text took the 76 px spark column and wrapped word by word. */
+.shot-row.no-spark { grid-template-columns: 1fr auto; }
 .shot-row .main { min-width: 0; }
 .shot-row .title { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .shot-row .title b { font-weight: 580; }
@@ -163,6 +165,7 @@ textarea { width: 100%; resize: vertical; }
 .shot-row .nums { display: flex; gap: 14px; align-items: baseline; text-align: right; }
 .shot-row .nums span { display: grid; gap: 1px; }
 .shot-row .nums i { font-style: normal; font-size: .68rem; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
+@media (max-width: 560px) { .shot-row.no-spark { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .shot-row { grid-template-columns: 60px 1fr; } .shot-row .spark { width: 60px; } .shot-row .nums { grid-column: 1 / -1; justify-content: space-between; text-align: left; } }
 .event-row { display: flex; align-items: center; gap: 10px; padding: 8px 14px; margin: 6px 0; color: var(--text-2); font-size: .9rem;
              border-left: 2px solid var(--accent); background: linear-gradient(90deg, rgba(217,160,102,.08), transparent 60%); border-radius: 0 var(--radius-s) var(--radius-s) 0; }
@@ -200,6 +203,19 @@ textarea { width: 100%; resize: vertical; }
 
 /* ---- forms ---- */
 .form { display: grid; gap: 12px; }
+/* The new-coffee card: name and roaster beside the button, the rest folded. */
+.coffee-new-basic { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }
+.coffee-new-basic .btn { height: 42px; }
+@media (max-width: 640px) { .coffee-new-basic { grid-template-columns: 1fr; } }
+.field.has-suggest { position: relative; }
+.suggest { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin-top: 4px; display: grid; padding: 4px;
+  background-color: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--radius-s); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+/* display: grid above outranks the hidden attribute, which left an empty frame under the field. */
+.suggest[hidden] { display: none; }
+.suggest button { text-align: left; padding: 8px 10px; border-radius: 6px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.suggest button:hover, .suggest button.on { background-color: var(--line-2); }
+.coffee-new-more summary { cursor: pointer; color: var(--text-2); font-size: .9rem; }
+.coffee-new-more[open] summary { margin-bottom: 12px; }
 .field { display: grid; gap: 5px; }
 .field label { font-size: .76rem; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
 .field input, .field select, .field textarea { background-color: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--radius-s); padding: 10px 12px; outline: none; width: 100%; }

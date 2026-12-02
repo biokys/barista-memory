@@ -69,7 +69,8 @@ export const TOOLS: Tool[] = [
     name: "set_current_setup",
     description:
       "Record a change to the brewing context — new beans, a grind adjustment, a different dose. " +
-      "Only pass what changed: every field left out keeps its current value. This opens a new period, so " +
+      "Only pass what changed: every field left out keeps its current value, except that switching to a coffee " +
+      "used before restores the grind, dose and roast date it was last used with. This opens a new period, so " +
       "shots already archived keep the context they were actually pulled under. Name the coffee by " +
       "coffee_id (see list_coffees) or by bean + roaster; a pair not seen before becomes a new coffee.",
     inputSchema: {

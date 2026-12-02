@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createReadStream, existsSync } from "node:fs";
-import { extname, join, normalize, dirname } from "node:path";
+import { extname, join, dirname, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../config.js";
 import { openDatabase, currentSetup, type ShotContextRow } from "../db/db.js";
@@ -777,7 +777,9 @@ route("POST", "/api/ingest", async (_req, res) => {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-  const path = normalize(url.pathname);
+  // posix: a URL path is never a Windows path, and node:path's normalize on
+  // Windows turns "/api/x" into "\api\x", which matched no route at all.
+  const path = posix.normalize(url.pathname);
 
   try {
     if (path === "/mcp") {

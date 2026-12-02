@@ -3,6 +3,7 @@ import { api } from "../lib/api.js";
 import { fmt, toast } from "../lib/fmt.js";
 import { shotRow } from "./history.js";
 import { scatterChart } from "../lib/charts.js";
+import { esc } from "../lib/assistant.js";
 
 /**
  * Coffees as identities: the list, and one coffee with its details, targets,
@@ -35,17 +36,95 @@ function keyedSelect(name, keys, value, labelOf) {
   return `<div class="field"><label>${t("coffees." + name)}</label><select name="${name}"><option value="">–</option>${options.map((k) => `<option value="${k}" ${k === value ? "selected" : ""}>${labelOf(k)}</option>`).join("")}</select></div>`;
 }
 
-function form(c = {}, submitLabel) {
-  const input = (name, type) => `<div class="field"><label>${t("coffees." + name)}</label><input name="${name}" type="${type}" ${type === "number" ? 'step="0.1" min="0"' : ""} value="${c[name] ?? ""}" ${name === "name" ? "required" : ""}></div>`;
+/**
+ * The coffee form. `compact` (the new-coffee card) shows only the name and
+ * roaster beside the button and folds the rest under "more": a coffee is
+ * usually added with just those, and the details come later on its page.
+ * The folded fields stay in the form, so readForm reads them either way.
+ */
+function form(c = {}, submitLabel, { compact = false } = {}) {
+  const input = (name, type) => `<div class="field"><label>${t("coffees." + name)}</label><input name="${name}" type="${type}" ${type === "number" ? 'step="0.1" min="0"' : ""} value="${esc(c[name] ?? "")}" ${name === "name" ? "required" : ""}${name === "roaster" ? ' autocomplete="off"' : ""}></div>`;
+  const rest = `
+      <div class="grid cols-3">${input("origin", "text")}${keyedSelect("process", PROCESSES, c.process, processLabel)}${keyedSelect("roast_level", ROAST_LEVELS, c.roast_level, roastLabel)}</div>
+      <div class="grid cols-3">${input("bag_g", "number")}${input("target_time_min_s", "number")}${input("target_time_max_s", "number")}</div>
+      <div class="grid cols-2">${input("target_ratio", "number")}<div class="field"><label>${t("coffees.note")}</label><input name="note" value="${esc(c.note ?? "")}"></div></div>
+      <p class="faint small">${t("coffees.targets_hint")}</p>`;
+  const button = `<button class="btn primary" type="submit">${submitLabel}</button>`;
+  if (compact) return `
+    <form class="form" id="cf">
+      <div class="coffee-new-basic">${input("name", "text")}${input("roaster", "text")}${button}</div>
+      <details class="coffee-new-more"><summary>${t("coffees.more")}</summary><div class="form">${rest}</div></details>
+    </form>`;
   return `
     <form class="form" id="cf">
       <div class="grid cols-2">${input("name", "text")}${input("roaster", "text")}</div>
-      <div class="grid cols-3">${input("origin", "text")}${keyedSelect("process", PROCESSES, c.process, processLabel)}${keyedSelect("roast_level", ROAST_LEVELS, c.roast_level, roastLabel)}</div>
-      <div class="grid cols-3">${input("bag_g", "number")}${input("target_time_min_s", "number")}${input("target_time_max_s", "number")}</div>
-      <div class="grid cols-2">${input("target_ratio", "number")}<div class="field"><label>${t("coffees.note")}</label><input name="note" value="${c.note ?? ""}"></div></div>
-      <p class="faint small">${t("coffees.targets_hint")}</p>
-      <div class="row"><button class="btn primary" type="submit">${submitLabel}</button></div>
+      ${rest}
+      <div class="row">${button}</div>
     </form>`;
+}
+
+/** Each roaster once, case and apostrophe style aside, the most used spelling first. */
+function knownRoasters(coffees) {
+  const byKey = new Map();
+  for (const c of coffees) {
+    const r = c.roaster?.trim();
+    if (!r) continue;
+    // ’ and ' are one key: a phone keyboard types one, a desktop the other.
+    const key = r.toLocaleLowerCase().replace(/[’‘`]/g, "'").replace(/\s+/g, " ");
+    const entry = byKey.get(key) ?? { name: r, n: 0 };
+    entry.n += 1;
+    byKey.set(key, entry);
+  }
+  return [...byKey.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)).map((e) => e.name);
+}
+
+/**
+ * Roasters typed before, offered under the roaster field as it is typed: a
+ * coffee's identity is name + roaster, so a second spelling makes a second
+ * coffee. Not a <datalist>: the desktop app's browser pane and the kiosk's
+ * WPE never draw its popup, so it looked like nothing happened.
+ */
+function suggestRoasters(input, roasters) {
+  if (!input || !roasters.length) return;
+  const field = input.closest(".field");
+  field.classList.add("has-suggest");
+  const box = document.createElement("div");
+  box.className = "suggest";
+  box.hidden = true;
+  field.append(box);
+  let items = [];
+  let active = -1;
+  const norm = (v) => v.toLocaleLowerCase().replace(/[’‘`]/g, "'");
+  const close = () => { box.hidden = true; active = -1; };
+  const render = () => {
+    const q = norm(input.value.trim());
+    items = roasters.filter((r) => norm(r).includes(q) && norm(r) !== q).slice(0, 8);
+    if (!items.length) return close();
+    box.innerHTML = items.map((r, i) => `<button type="button" class="${i === active ? "on" : ""}" data-i="${i}">${esc(r)}</button>`).join("");
+    box.hidden = false;
+  };
+  const pick = (i) => { input.value = items[i]; close(); };
+  input.addEventListener("focus", render);
+  input.addEventListener("input", () => { active = -1; render(); });
+  input.addEventListener("keydown", (e) => {
+    if (box.hidden) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+      render();
+    } else if (e.key === "Enter" && active >= 0) {
+      e.preventDefault();
+      pick(active);
+    } else if (e.key === "Escape") close();
+  });
+  // pointerdown, not click: a click lands after the input's blur closed the list.
+  box.addEventListener("pointerdown", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    e.preventDefault();
+    pick(Number(b.dataset.i));
+  });
+  input.addEventListener("blur", close);
 }
 
 function readForm(f) {
@@ -74,12 +153,14 @@ async function renderList(view) {
   const active = coffees.filter((c) => !c.archived);
   const archived = coffees.filter((c) => c.archived);
   const row = (c) => `
-    <a class="shot-row" href="#/coffees/${c.id}">
+    <a class="shot-row no-spark" href="#/coffees/${c.id}">
       <div class="main">
-        <div class="title"><b>${c.name}</b><span class="muted">${c.roaster ?? ""}</span>${c.in_use ? `<span class="pill accent">${t("coffees.in_use")}</span>` : ""}${c.archived ? `<span class="pill">${t("coffees.archived")}</span>` : ""}</div>
+        <div class="title"><b>${esc(c.name)}</b>${c.in_use ? `<span class="pill accent">${t("coffees.in_use")}</span>` : ""}${c.archived ? `<span class="pill">${t("coffees.archived")}</span>` : ""}</div>
+        ${c.roaster ? `<div class="muted" style="font-size:.9rem;margin-top:1px">${esc(c.roaster)}</div>` : ""}
         <div class="meta">${[c.origin, processLabel(c.process), roastLabel(c.roast_level)].filter(Boolean).join(" · ") || "&nbsp;"}</div>
       </div>
       <div class="nums num">
+        <span><b>${esc(c.last_grind ?? "–")}</b><i>${t("now.grind")}</i></span>
         <span><b>${c.shots}</b><i>${t("coffees.shots")}</i></span>
         <span><b>${c.avg_seconds ?? "–"} s</b><i>${t("shot.time")}</i></span>
         <span><b>${fmt.ratio(c.avg_ratio)}</b><i>${t("shot.ratio")}</i></span>
@@ -89,22 +170,17 @@ async function renderList(view) {
     </a>`;
   view.innerHTML = `
     <h1>${t("coffees.title")}</h1>
-    <div class="cols">
-      <div class="col">
-        <section class="card">
-          <div class="card-head"><h2>${t("coffees.list")}</h2></div>
-          <div class="list">${active.length ? active.map(row).join("") : `<p class="empty">${t("coffees.empty")}</p>`}</div>
-          ${archived.length ? `<details style="margin-top:12px"><summary class="muted small">${t("coffees.archived")} (${archived.length})</summary><div class="list">${archived.map(row).join("")}</div></details>` : ""}
-        </section>
-      </div>
-      <div class="col">
-        <section class="card">
-          <div class="card-head"><h2>${t("coffees.new")}</h2></div>
-          ${form({}, t("coffees.save"))}
-        </section>
-      </div>
-    </div>`;
+    <section class="card">
+      <div class="card-head"><h2>${t("coffees.new")}</h2></div>
+      ${form({}, t("coffees.save"), { compact: true })}
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>${t("coffees.list")}</h2></div>
+      <div class="list">${active.length ? active.map(row).join("") : `<p class="empty">${t("coffees.empty")}</p>`}</div>
+      ${archived.length ? `<details style="margin-top:12px"><summary class="muted small">${t("coffees.archived")} (${archived.length})</summary><div class="list">${archived.map(row).join("")}</div></details>` : ""}
+    </section>`;
   const f = view.querySelector("#cf");
+  suggestRoasters(f.roaster, knownRoasters(coffees));
   f.onsubmit = async (e) => {
     e.preventDefault();
     if (await submitCoffee(f, (input) => api.createCoffee(input))) renderList(view);
@@ -120,7 +196,8 @@ async function renderDetail(view, id) {
     return;
   }
   const { coffee: c, shots, setups, aging, bags } = data;
-  const { suggestion: sug } = await api.suggestion(id);
+  const [{ suggestion: sug }, { coffees: all }] = await Promise.all([api.suggestion(id), api.coffees(true)]);
+  const roasters = knownRoasters(all);
   const suggestionLine = sug.source === "none" ? "" : `<p class="small muted" style="margin:-4px 0 14px">${t("dialin.start", { grind: sug.grind_setting ?? "?", dose: sug.dose_g ?? "?" })} <span class="faint">${t("dialin.source." + sug.source, { coffee: sug.from_coffee ?? "" })}${sug.seconds != null ? ` · ${sug.seconds} s · ${fmt.ratio(sug.ratio)}${sug.rating != null ? " · ★ " + sug.rating : ""}` : ""}</span></p>`;
   const bagRow = (b) => `<tr class="${b.current ? "current" : ""}">
     <td>${b.roast_date ?? "–"}${b.current ? ` <span class="pill accent">${t("coffees.in_use")}</span>` : ""}</td>
@@ -141,11 +218,18 @@ async function renderDetail(view, id) {
         <p class="muted">${[c.roaster, c.origin, processLabel(c.process), roastLabel(c.roast_level)].filter(Boolean).join(" · ")}</p>
       </div>
       <div class="row">
-        ${c.in_use ? `<span class="pill accent">${t("coffees.in_use")}</span>` : `<button class="btn sm ghost" id="use">${t("coffees.use")}</button>`}
+        ${c.in_use ? `<span class="pill accent">${t("coffees.in_use")}</span>` : ""}
         <button class="btn sm ghost" id="archive">${c.archived ? t("coffees.unarchive") : t("coffees.archive")}</button>
         <a class="btn sm ghost" href="#/coffees">← ${t("coffees.title")}</a>
       </div>
     </div>
+    <section class="card">
+      <form class="row" id="grind-form" style="align-items:flex-end;gap:12px;flex-wrap:wrap">
+        <div class="field" style="margin:0"><label>${t("now.grind")}</label><input name="grind" value="${esc(c.last_grind ?? "")}" placeholder="–" style="width:7em" inputmode="decimal" autocomplete="off"></div>
+        <button class="btn primary" type="submit">${c.in_use ? t("coffees.save_grind") : t("coffees.use")}</button>
+        <span class="faint small" style="flex:1;min-width:14em">${c.in_use ? t("coffees.grind_hint_in_use") : t("coffees.grind_hint")}</span>
+      </form>
+    </section>
     <div class="grid cols-3" style="margin-bottom:14px">
       <div class="card stat"><span class="v num">${c.shots}</span><span class="l">${t("coffees.shots")}</span></div>
       <div class="card stat"><span class="v num">${c.avg_seconds ?? "–"} s</span><span class="l">${t("shot.time")}</span></div>
@@ -197,6 +281,7 @@ async function renderDetail(view, id) {
     cleanups.push(scatterChart(view.querySelector("#age-ratio"), withRatio.map((p) => Math.round(p.days * 10) / 10), withRatio.map((p) => p.ratio), withRatio.map((p) => grinds.indexOf(p.grind_setting ?? "?")), labels, { xLabel: t("coffees.days_since_roast"), yLabel: "1:x" }));
   }
   const f = view.querySelector("#cf");
+  suggestRoasters(f.roaster, roasters);
   f.onsubmit = async (e) => {
     e.preventDefault();
     if (await submitCoffee(f, (input) => api.updateCoffee(c.id, input))) renderDetail(view, id);
@@ -205,10 +290,24 @@ async function renderDetail(view, id) {
     await api.updateCoffee(c.id, { archived: !c.archived });
     renderDetail(view, id);
   };
-  const use = view.querySelector("#use");
-  if (use) use.onclick = async () => {
-    await api.recordSetup({ coffee_id: c.id });
-    toast(t("coffees.now_in_use", { name: c.name }));
+  // One field for both cases: on the coffee in use it adjusts the grind; on
+  // any other it switches to the coffee, at the grind typed or, left as shown,
+  // at the one it was last used with. A grind is a period's, so a coffee not
+  // in use cannot be given one without being put to use.
+  const gf = view.querySelector("#grind-form");
+  gf.onsubmit = async (e) => {
+    e.preventDefault();
+    const grind = gf.grind.value.trim();
+    const change = c.in_use ? {} : { coffee_id: c.id };
+    if (grind && grind !== (c.last_grind ?? "")) change.grind_setting = grind;
+    if (c.in_use && !("grind_setting" in change)) return;
+    let setup;
+    try { ({ setup } = await api.recordSetup(change)); } catch (err) { toast(err.message, "bad"); return; }
+    toast(c.in_use
+      ? t("coffees.grind_saved", { grind: setup.grind_setting ?? "–" })
+      : setup?.grind_setting
+        ? t("coffees.now_in_use_grind", { name: c.name, grind: setup.grind_setting })
+        : t("coffees.now_in_use", { name: c.name }));
     renderDetail(view, id);
   };
 

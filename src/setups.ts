@@ -19,6 +19,26 @@ export interface SetupChange {
 const INHERITED = ["coffee_id", "bean", "roaster", "roast_date", "grind_setting", "dose_g", "basket"] as const;
 
 /**
+ * Fields that belong to the coffee rather than to the bench. Each coffee wants
+ * its own grind (on a single-dose grinder alternating coffees is the normal
+ * case), and its dose and roast date are its own too; the basket is equipment.
+ */
+const PER_COFFEE = ["grind_setting", "dose_g", "roast_date"] as const;
+
+/**
+ * The latest period, at or before `at`, in which this coffee was in use: where
+ * it was left. Derived from the history rather than stored on the coffee, so a
+ * correction of an old period (updateSetup) is what the next switch restores.
+ */
+export function lastSetupForCoffee(db: DatabaseSync, coffeeId: number, at: number): SetupRow | null {
+  return (
+    (db
+      .prepare("SELECT * FROM setups WHERE coffee_id = ? AND valid_from <= ? ORDER BY valid_from DESC, id DESC LIMIT 1")
+      .get(coffeeId, at) as unknown as SetupRow | undefined) ?? null
+  );
+}
+
+/**
  * Which coffee a change names, in all three ways it can: by id, by
  * bean/roaster text (the MCP tools and the controls panel speak text, and a
  * pair not seen before becomes a new coffee), or not at all (inherit).
@@ -51,7 +71,8 @@ function resolveCoffee(
  *
  * This is what makes the whole scheme worth using: changing the grind is one
  * field, and the beans, dose and basket stay as they were. Passing a field
- * explicitly as null clears it.
+ * explicitly as null clears it. The one exception is a switch to a coffee used
+ * before: its grind, dose and roast date come from where it was left.
  */
 export function recordSetup(db: DatabaseSync, change: SetupChange): SetupRow {
   const previous = currentSetup(db);
@@ -71,6 +92,18 @@ export function recordSetup(db: DatabaseSync, change: SetupChange): SetupRow {
     merged[field] = typeof value === "string" ? value.trim() || null : value;
   }
   Object.assign(merged, resolveCoffee(db, change, previous));
+
+  // Switching to a coffee used before brings back its own grind, dose and roast
+  // date instead of the outgoing coffee's: inheriting those from the previous
+  // period put the last coffee's grind on the next one. A field the caller
+  // names still wins. A coffee never used before inherits as everything else
+  // does — the grinder is where it is.
+  if (merged.coffee_id != null && merged.coffee_id !== (previous?.coffee_id ?? null)) {
+    const last = lastSetupForCoffee(db, merged.coffee_id as number, validFrom);
+    if (last) {
+      for (const field of PER_COFFEE) if (!(field in change)) merged[field] = last[field];
+    }
+  }
 
   // A change that changes nothing opens no period. The controls panel always
   // sends its current grind, so pressing the button twice — or pressing it for
